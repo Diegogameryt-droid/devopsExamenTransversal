@@ -27,7 +27,7 @@ jobs:
     name: 0. Politicas de cumplimiento
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Descargar el codigo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Instalar Java 25
         uses: actions/setup-java@v4
@@ -93,7 +93,7 @@ jobs:
     if: github.actor != 'dependabot[bot]'   # los PR de Dependabot no tienen acceso a secrets
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0               # Sonar necesita el historial completo
 
@@ -122,7 +122,7 @@ jobs:
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-java@v4
         with:
@@ -169,7 +169,7 @@ jobs:
       # Trazabilidad: la imagen lleva el SHA corto del commit como version
       IMAGE: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/ms-vehiculos
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Revisar buenas practicas del Dockerfile (Hadolint)
         run: docker run --rm -i hadolint/hadolint < Dockerfile
@@ -218,7 +218,7 @@ jobs:
       DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Preparar llave SSH
         env:
@@ -257,7 +257,7 @@ jobs:
       EC2_HOST: ${{ secrets.EC2_HOST }}
       EC2_USER: ubuntu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Calcular resultado, duracion y lead time
         env:
