@@ -35,12 +35,25 @@ spec:
       labels:
         app: mysql
     spec:
+      # El disco (PVC) se entrega al usuario mysql (uid 999) antes de partir
+      initContainers:
+        - name: permisos-disco
+          image: busybox:1.36
+          command: ["sh", "-c", "chown -R 999:999 /var/lib/mysql"]
+          volumeMounts:
+            - name: datos
+              mountPath: /var/lib/mysql
       containers:
         - name: mysql
           image: mysql:8.0
-          # k3s entrega un limite de archivos abiertos muy alto (1048576) y con eso
-          # el script de inicio de MySQL se queda pegado consumiendo CPU.
-          # Se baja a 65536 antes de arrancar (problema conocido de MySQL en containerd).
+          # MySQL corre directamente como usuario sin privilegios (uid 999).
+          # Ademas evita un problema conocido en k3s: al partir como root el script
+          # de inicio usa "gosu" para cambiar de usuario y se quedaba pegado al 100 % de CPU.
+          securityContext:
+            runAsUser: 999
+            runAsGroup: 999
+            allowPrivilegeEscalation: false
+          # Limite de archivos abiertos razonable (k3s entrega 1048576)
           command: ["bash", "-c", "ulimit -n 65536 && exec docker-entrypoint.sh mysqld"]
           ports:
             - containerPort: 3306
