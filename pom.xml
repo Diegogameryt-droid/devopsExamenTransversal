@@ -30,7 +30,7 @@
         <!-- Seguridad (Snyk): Spring Boot 4.0.10 y springdoc 3.2.1 corrigen las vulnerabilidades de Jackson y Spring -->
         <!-- SonarCloud: proyecto en sonarcloud.io (EV2 - IE3) -->
         <sonar.organization>diegogameryt-droid</sonar.organization>
-        <sonar.projectKey>Diegogameryt-droid_devopsev3</sonar.projectKey>
+        <sonar.projectKey>Diegogameryt-droid_devopsev2_new</sonar.projectKey>
         <sonar.host.url>https://sonarcloud.io</sonar.host.url>
     </properties>
 
