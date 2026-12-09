@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ms-vehiculos
+  namespace: ms-vehiculos
+  labels:
+    app: ms-vehiculos
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5           # permite volver atras (rollout undo)
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0             # nunca baja de 2 pods funcionando
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: ms-vehiculos
+  template:
+    metadata:
+      labels:
+        app: ms-vehiculos
+    spec:
+      containers:
+        - name: ms-vehiculos
+          image: IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9004
+          env:
+            - name: DB_URL
+              value: "jdbc:mysql://mysql:3306/vehiculos?createDatabaseIfNotExist=true&useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true"
+            - name: DB_USERNAME
+              value: root
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: DB_PASSWORD
+          # Arranque: Spring Boot tiene hasta 3 minutos para partir
+          startupProbe:
+            httpGet:
+              path: /actuator/health
+              port: 9004
+            periodSeconds: 5
+            failureThreshold: 36
+          # Listo para recibir trafico
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: 9004
+            periodSeconds: 10
+            failureThreshold: 3
+          # Sigue vivo; si no, Kubernetes reinicia el contenedor
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: 9004
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              cpu: 750m
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ms-vehiculos
+  namespace: ms-vehiculos
+spec:
+  type: ClusterIP
+  selector:
+    app: ms-vehiculos
+  ports:
+    - port: 80
+      targetPort: 9004

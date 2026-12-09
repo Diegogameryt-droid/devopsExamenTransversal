@@ -1,0 +1,19 @@
+# Entrada desde internet: puerto 80 de la EC2 
+# (k3s trae Traefik como Ingress Controller)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ms-vehiculos
+  namespace: ms-vehiculos
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ms-vehiculos
+                port:
+                  number: 80

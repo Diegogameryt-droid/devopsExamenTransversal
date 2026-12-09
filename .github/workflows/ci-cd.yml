@@ -173,12 +173,13 @@ jobs:
           echo "### Imagen publicada: ms-vehiculos:$TAG (commit $GITHUB_SHA)" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------
-  # 5. Despliegue automatico en AWS EC2 con Docker Compose.
+  # 5. Despliegue automatico en Kubernetes (k3s en AWS EC2).
   #    Solo en push a main y solo si la imagen se publico.
-  #    Despliega la imagen del commit exacto (trazabilidad).
+  #    Despliega la imagen del commit exacto (trazabilidad) con
+  #    RollingUpdate; si no queda sana hace rollback automatico.
   # ---------------------------------------------------------
   deploy:
-    name: 5. Despliegue en AWS EC2 (Docker Compose)
+    name: 5. Despliegue en Kubernetes (k3s en EC2)
     needs: docker
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -199,14 +200,15 @@ jobs:
           chmod 600 ~/.ssh/ec2.pem
           ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
 
-      - name: Copiar archivos de despliegue a la EC2
+      - name: Copiar manifiestos de Kubernetes a la EC2
         run: |
-          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" "mkdir -p ~/ms-vehiculos"
-          scp -i ~/.ssh/ec2.pem docker-compose.yml deploy/deploy.sh "$EC2_USER@$EC2_HOST:~/ms-vehiculos/"
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" "mkdir -p ~/ms-vehiculos/k8s"
+          scp -i ~/.ssh/ec2.pem k8s/*.yaml "$EC2_USER@$EC2_HOST:~/ms-vehiculos/k8s/"
+          scp -i ~/.ssh/ec2.pem deploy/deploy-k8s.sh "$EC2_USER@$EC2_HOST:~/ms-vehiculos/"
 
-      - name: Desplegar con Docker Compose
+      - name: Desplegar en Kubernetes (kubectl apply + rollout)
         run: |
           IMAGE="docker.io/$DOCKERHUB_USERNAME/ms-vehiculos:${GITHUB_SHA::7}"
           ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" \
-            "IMAGE='$IMAGE' DB_PASSWORD='$DB_PASSWORD' bash ~/ms-vehiculos/deploy.sh"
-          echo "### Desplegado en EC2: ms-vehiculos:${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"
+            "IMAGE='$IMAGE' DB_PASSWORD='$DB_PASSWORD' bash ~/ms-vehiculos/deploy-k8s.sh"
+          echo "### Desplegado en Kubernetes (k3s): ms-vehiculos:${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"

@@ -2,7 +2,8 @@
 #  Orquestacion con Docker Compose (EV2 - IE5)
 #  MySQL + ms-vehiculos en la misma red de Docker.
 #  Uso local:  docker compose up -d --build
-#  En la EC2 lo levanta el pipeline (deploy/deploy.sh).
+#  EV2: se desplegaba en la EC2 con deploy/deploy.sh.
+#  EV3: en la EC2 ahora despliega Kubernetes (carpeta k8s/).
 # =========================================================
 services:
 
