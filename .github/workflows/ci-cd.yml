@@ -33,7 +33,7 @@ jobs:
 
       - name: Auditar politicas (Dockerfile, Kubernetes, repositorio)
         run: |
-          pip install -q --only-binary :all: pyyaml==6.0.2
+          pip install -q --only-binary :all: pyyaml==6.0.3
           python3 politicas/auditar.py | tee politicas.txt
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           cat politicas.txt >> "$GITHUB_STEP_SUMMARY"
