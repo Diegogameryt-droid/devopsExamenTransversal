@@ -30,7 +30,7 @@ RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app app
 
 # Solo se copia el .jar desde la etapa de build (sin Maven ni codigo fuente)
 COPY --from=build /app/target/*.jar app.jar
-# USER 10001
+USER 10001
 
 EXPOSE 9004
 
