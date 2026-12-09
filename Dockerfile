@@ -10,6 +10,8 @@ WORKDIR /app
 
 # Primero solo el pom.xml: si no cambian las dependencias,
 # Docker reutiliza esta capa (cache) y el build es mas rapido
+# Espejo de Maven Central (evita el error 429 de Maven Central en GitHub Actions)
+COPY docker/maven-settings.xml /root/.m2/settings.xml
 COPY pom.xml .
 RUN mvn -B -q dependency:go-offline
 
