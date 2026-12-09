@@ -240,8 +240,7 @@ Las conclusiones, justificaciones técnicas y reflexiones fueron escritas por el
 según las indicaciones de la evaluación. Referencia: https://bibliotecas.duoc.cl/ia
 
 ## 12. Conclusiones y reflexiones
-
-> ✍️ **Esta sección la escribe el equipo, sin IA.**
+En esta evaluación, tras haber realizado el repositorio completo, nos dimos cuenta de que es complejo hacer que funcione correctamente con la menor cantidad de errores, las alarmas  también son bastante útiles, ya que envía la alerta inmediatamente al correo, a mí (Diego), me costó entender cómo leer los Dashboards de CloudWatch, pero, terminé resolviéndolas.
 
 ### Justificación técnica (del equipo)
 _(Escribir: por qué Kubernetes (k3s) y no solo Docker Compose, por qué CloudWatch, por qué esas
@@ -251,7 +250,7 @@ alarmas y umbrales, y cómo las políticas aseguran la calidad.)_
 _(Escribir)_
 
 ### Reflexión de Diego Hernández
-_(Escribir: qué aprendiste y cuál fue tu aporte)_
+Fui capaz de arreglar errores de las instancias, del servidor, alarmas, y Dashboards, al igual que de los problemas de escritura, como de los secretos que en más de una ocasión el error estaba ahí mismo y no lo podía ver, haciendo que me quedara estancado en lo mismo por horas. Y mi conclusión es que me falta aprender más sobre cómo leer gráficos y seguir instrucciones.
 
 ### Reflexión de Jorge Abarca
 _(Escribir: qué aprendió y cuál fue su aporte)_
