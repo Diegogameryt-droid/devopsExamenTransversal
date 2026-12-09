@@ -18,7 +18,7 @@ kubectl -n "$NS" create secret generic mysql-secret \
 
 # 2. Base de datos primero, y esperar a que este lista
 kubectl apply -f k8s/mysql.yaml
-kubectl -n "$NS" rollout status deploy/mysql --timeout=240s
+kubectl -n "$NS" rollout status deploy/mysql --timeout=300s
 
 # 3. Microservicio con la imagen exacta de este commit
 sed "s|IMAGE_PLACEHOLDER|${IMAGE}|" k8s/ms-vehiculos.yaml | kubectl apply -f -

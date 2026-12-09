@@ -1,3 +1,9 @@
+# =========================================================
+#  MySQL dentro de Kubernetes (k3s)
+#  - PVC: los datos sobreviven aunque el pod se reinicie
+#  - La clave viene del Secret "mysql-secret" (lo crea el pipeline)
+#  - Service ClusterIP: solo accesible dentro del cluster
+# =========================================================
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -32,6 +38,10 @@ spec:
       containers:
         - name: mysql
           image: mysql:8.0
+          # k3s entrega un limite de archivos abiertos muy alto (1048576) y con eso
+          # el script de inicio de MySQL se queda pegado consumiendo CPU.
+          # Se baja a 65536 antes de arrancar (problema conocido de MySQL en containerd).
+          command: ["bash", "-c", "ulimit -n 65536 && exec docker-entrypoint.sh mysqld"]
           ports:
             - containerPort: 3306
           env:
@@ -44,7 +54,7 @@ spec:
                   key: DB_PASSWORD
           readinessProbe:
             exec:
-              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent"]
+              command: ["sh", "-c", "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -uroot --silent"]
             initialDelaySeconds: 15
             periodSeconds: 10
           resources:
@@ -52,8 +62,8 @@ spec:
               cpu: 100m
               memory: 384Mi
             limits:
-              cpu: 500m
-              memory: 768Mi
+              cpu: "1"
+              memory: 1Gi
           volumeMounts:
             - name: datos
               mountPath: /var/lib/mysql
