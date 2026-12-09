@@ -212,3 +212,53 @@ jobs:
           ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" \
             "IMAGE='$IMAGE' DB_PASSWORD='$DB_PASSWORD' bash ~/ms-vehiculos/deploy-k8s.sh"
           echo "### Desplegado en Kubernetes (k3s): ms-vehiculos:${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------
+  # 6. Metricas del pipeline -> CloudWatch (dashboard).
+  #    Corre SIEMPRE al final (aunque una etapa falle) para
+  #    registrar exitos, fallos, duracion y lead time.
+  # ---------------------------------------------------------
+  metricas:
+    name: 6. Metricas del pipeline (CloudWatch)
+    needs: [build-test, sonarcloud, snyk, docker, deploy]
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ubuntu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Calcular resultado, duracion y lead time
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTADOS: >-
+            ${{ needs.build-test.result }} ${{ needs.sonarcloud.result }}
+            ${{ needs.snyk.result }} ${{ needs.docker.result }} ${{ needs.deploy.result }}
+          COMMIT_TS: ${{ github.event.head_commit.timestamp }}
+          DEPLOY: ${{ needs.deploy.result }}
+        run: |
+          EXITO=1
+          for r in $RESULTADOS; do [ "$r" = "success" ] || EXITO=0; done
+          INICIO=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
+          AHORA=$(date +%s)
+          DURACION=$(( AHORA - $(date -d "$INICIO" +%s) ))
+          LEAD_TIME=""
+          if [ "$DEPLOY" = "success" ]; then LEAD_TIME=$(( AHORA - $(date -d "$COMMIT_TS" +%s) )); fi
+          echo "EXITO=$EXITO" >> "$GITHUB_ENV"
+          echo "DURACION=$DURACION" >> "$GITHUB_ENV"
+          echo "LEAD_TIME=$LEAD_TIME" >> "$GITHUB_ENV"
+          echo "### Resultado: $RESULTADOS · Duracion: ${DURACION}s · Lead time: ${LEAD_TIME:-n/a}s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enviar metricas a CloudWatch (desde la EC2, con su rol IAM)
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$EC2_SSH_KEY" > ~/.ssh/ec2.pem
+          chmod 600 ~/.ssh/ec2.pem
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+          scp -i ~/.ssh/ec2.pem monitoreo/metricas-pipeline.sh "$EC2_USER@$EC2_HOST:~/ms-vehiculos/"
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" \
+            "EXITO='$EXITO' DURACION='$DURACION' LEAD_TIME='$LEAD_TIME' bash ~/ms-vehiculos/metricas-pipeline.sh"
