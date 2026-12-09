@@ -5,7 +5,7 @@
 # ============================================================
 
 # ---------- Etapa 1: BUILD + PRUEBAS (Maven + JDK 25) ----------
-FROM maven:3.9-eclipse-temurin-25 AS build
+FROM maven:3.10.0-eclipse-temurin-27 AS build
 WORKDIR /app
 
 # Primero solo el pom.xml: si no cambian las dependencias,
