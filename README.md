@@ -223,9 +223,10 @@ En GitHub, la rama `main` está protegida con un **ruleset** (no se puede borrar
 | Logs en CloudWatch | ![](docs/img/cloudwatch-logs.png) |
 | Dashboard (W1-W6) | ![](docs/img/dashboard-1.png) |
 | Dashboard (W7, W8, pipeline) | ![](docs/img/dashboard-2.png) |
+| Alarmas creadas y en OK | ![](docs/img/alarmas-ok.png) |
 | Alarma de caída en ALARM | ![](docs/img/alarma-caida.png) |
 | Correo de la alarma (SNS) | ![](docs/img/alarma-correo.png) |
-| Ruleset de `main` | ![](docs/img/ruleset-main.png) |
+| Ruleset de `main` | ![](docs/img/ruleset-main.png) ![](docs/img/ruleset-main2.png) |
 
 ## 11. Uso de Inteligencia Artificial
 
