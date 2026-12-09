@@ -18,11 +18,40 @@ permissions:
 
 jobs:
   # ---------------------------------------------------------
+  # 0. Politicas de cumplimiento (policy as code).
+  #    Audita Dockerfile, manifiestos de Kubernetes y el repo,
+  #    y busca secretos filtrados con Gitleaks.
+  #    Si algo no cumple, el pipeline se DETIENE aqui.
+  # ---------------------------------------------------------
+  politicas:
+    name: 0. Politicas de cumplimiento
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Auditar politicas (Dockerfile, Kubernetes, repositorio)
+        run: |
+          pip install -q pyyaml
+          python3 politicas/auditar.py | tee politicas.txt
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat politicas.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Buscar secretos filtrados en el historial (Gitleaks)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
+            detect --source /repo --no-banner --redact -v
+
+
+  # ---------------------------------------------------------
   # 1. Compila y corre las pruebas unitarias (JUnit 5 + Mockito)
   #    JaCoCo mide la cobertura de codigo.
   # ---------------------------------------------------------
   build-test:
     name: 1. Build y pruebas
+    needs: politicas
     runs-on: ubuntu-latest
     steps:
       - name: Descargar el codigo
