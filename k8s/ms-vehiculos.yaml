@@ -32,6 +32,10 @@ spec:
               value: "jdbc:mysql://mysql:3306/vehiculos?createDatabaseIfNotExist=true&useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true"
             - name: DB_USERNAME
               value: root
+            # Access log con el tiempo de respuesta en ms al final (%{ms}T):
+            # de ahi salen peticiones, codigos HTTP y latencia del dashboard (W4-W7)
+            - name: SERVER_TOMCAT_ACCESSLOG_PATTERN
+              value: '%h %l %u %t "%r" %s %b %{ms}T'
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:
