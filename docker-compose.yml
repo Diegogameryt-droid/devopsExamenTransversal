@@ -1,6 +1,8 @@
 # =========================================================
-#  Orquestación: MySQL + ms-vehiculos en la misma red Docker
-#  Uso:  docker compose up -d
+#  Orquestacion con Docker Compose (EV2 - IE5)
+#  MySQL + ms-vehiculos en la misma red de Docker.
+#  Uso local:  docker compose up -d --build
+#  En la EC2 lo levanta el pipeline (deploy/deploy.sh).
 # =========================================================
 services:
 
@@ -11,9 +13,10 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
       MYSQL_DATABASE: vehiculos
-    # Solo accesible desde el mismo servidor (Workbench entra por túnel SSH)
+    # Solo accesible desde el mismo servidor, no desde internet
     ports:
       - "127.0.0.1:3306:3306"
+    # Volumen: los datos no se pierden si el contenedor se reinicia
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
@@ -23,11 +26,13 @@ services:
       retries: 10
 
   ms-vehiculos:
+    # En la EC2: la imagen de Docker Hub del commit exacto (trazabilidad)
+    # En tu PC: si no hay IMAGE, se construye con el Dockerfile
     image: ${IMAGE:-ms-vehiculos:local}
     build: .
     container_name: ms_vehiculos
     restart: unless-stopped
-    # No parte hasta que MySQL esté listo
+    # No parte hasta que MySQL este listo (healthcheck)
     depends_on:
       mysql:
         condition: service_healthy
@@ -38,7 +43,7 @@ services:
     # Puerto 80 del servidor -> 9004 del contenedor
     ports:
       - "80:9004"
-    # Límites de recursos (escalabilidad y gobernanza)
+    # Limites de recursos: un contenedor no puede acaparar la maquina
     deploy:
       resources:
         limits:

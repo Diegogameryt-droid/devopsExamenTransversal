@@ -1,175 +1,189 @@
-# ms-vehiculos · DevOps (DOY0101)
+# ms-vehiculos · Pipeline CI/CD con Docker y AWS
 
-Microservicio REST de vehículos (Spring Boot 4, Java 25, MySQL 8) con un pipeline CI/CD en GitHub Actions que **prueba, analiza, valida políticas de seguridad, contenedoriza y despliega automáticamente con Docker Compose en AWS EC2**, con **monitoreo, alarmas y dashboard en AWS CloudWatch**.
+**Asignatura:** DOY0101 Ingeniería DevOps · **Sección:** 801D
+**Integrantes:** Diego Hernández · Jorge Abarca
 
-**Integrantes:** _Nombre 1_ · _Nombre 2_
+Microservicio **ms-vehiculos** (Spring Boot 4 + Java 25 + MySQL) con un pipeline de
+integración y entrega continua en **GitHub Actions** que prueba, analiza, construye,
+publica y despliega automáticamente la aplicación en **AWS EC2** con **Docker Compose**.
 
 ---
 
-## 1. Arquitectura
+## 1. Arquitectura del flujo
 
 ```
- Desarrollador ──PR──▶ GitHub (main protegida: PR + checks obligatorios)
-                          │
-                          ▼
-                   GitHub Actions
-   1. Build y pruebas ─ JUnit 5 + Mockito + JaCoCo (cobertura)
-   2. SonarCloud ────── Quality Gate (seguridad A, cobertura ≥ 80%)
-   3. Seguridad ─────── Hadolint · docker compose config · Trivy config · Trivy imagen
-                        └─ (solo main) imagen → GHCR, etiquetada con el SHA
-   4. Despliegue ────── SSH → docker compose pull + up (espera "healthy")
-                        └─ envía métricas del pipeline a CloudWatch
-                          │
-                          ▼
-   AWS EC2 · Docker Compose                       AWS CloudWatch
-   ┌──────────────────────────────────┐        ┌──────────────────────────────┐
-   │ ms-vehiculos :80 → 9004 (health) │─logs──▶│ Logs /ms-vehiculos/app       │
-   │ mysql 8 (volumen, solo local)    │─logs──▶│ Logs /ms-vehiculos/mysql     │
-   │ CloudWatch Agent (mem, disco)    │─mét.──▶│ Métricas EC2 · App · Pipeline│
-   └──────────────────────────────────┘        │ 4 alarmas ─▶ SNS ─▶ correo   │
-                                               │ Dashboard ms-vehiculos-devops│
-                                               └──────────────────────────────┘
+ git push a main
+       │
+       ▼
+┌────────────────────── GitHub Actions ──────────────────────┐
+│ 1. Build y pruebas (JUnit 5 + Mockito + JaCoCo)            │
+│        │                                                   │
+│        ├──► 2. SonarCloud (Quality Gate)                   │
+│        └──► 3. Snyk (dependencias vulnerables)             │
+│                    │  (si 1, 2 y 3 pasan)                  │
+│                    ▼                                       │
+│ 4. Imagen Docker: Hadolint → build → Trivy → Docker Hub    │
+│                    │                                       │
+│                    ▼                                       │
+│ 5. Despliegue en AWS EC2 con Docker Compose (por SSH)      │
+└────────────────────────────────────────────────────────────┘
+                     │
+                     ▼
+     EC2 (Ubuntu) ── mysql_vehiculos + ms_vehiculos  →  http://IP/
 ```
 
-## 2. Etapas del pipeline
+Si **cualquier etapa falla, las siguientes no se ejecutan** (`needs:` en el workflow):
+nada llega a producción sin pasar las pruebas y los controles de calidad y seguridad.
 
-| # | Etapa | Herramientas | Si falla… |
-|---|---|---|---|
-| 1 | Build y pruebas | Maven, JUnit 5, Mockito, JaCoCo | Se detiene: no se analiza ni se construye imagen |
-| 2 | Calidad de código | SonarCloud (Quality Gate) | Se detiene: no se construye imagen |
-| 3 | Seguridad y contenedor | Hadolint, `docker compose config`, Trivy (configuración e imagen) | Se detiene si hay errores o vulnerabilidades CRITICAL |
-| 4 | Despliegue | SSH + Docker Compose en EC2 | Falla si el contenedor no queda *healthy* o `/actuator/health` no responde |
+## 2. Estructura del repositorio
 
-![Pipeline en verde](docs/img/pipeline-verde.png)
-
-## 3. Políticas de cumplimiento (IE5)
-
-| Política | Dónde se aplica | Evidencia |
-|---|---|---|
-| Quality Gate de SonarCloud (seguridad A, cobertura ≥ 80%, duplicación ≤ 3%) | Etapa 2 | [ver](docs/img/sonarcloud-passed.png) |
-| Buenas prácticas de Dockerfile (Hadolint) y archivos Compose válidos | Etapa 3 | [ver](docs/img/pipeline-verde.png) |
-| Configuración sin problemas CRITICAL (Trivy config) | Etapa 3 | [ver](docs/img/pipeline-verde.png) |
-| Imagen sin vulnerabilidades CRITICAL con parche disponible (Trivy) | Etapa 3 | [ver](docs/img/pr-vulnerable-trivy.png) |
-| Dependencias revisadas semanalmente (Dependabot) y análisis de Snyk en los PR | GitHub | [ver](docs/img/dependabot-prs.png) |
-| Rama `main` protegida: PR obligatorio, 1 aprobación, checks 1–3 obligatorios, sin force push | GitHub Rulesets | [ver](docs/img/branch-protection-1.png) · [ver](docs/img/branch-protection-2.png) |
-| Contenedor sin root, con healthcheck y límites de CPU/memoria | Dockerfile + Compose | `Dockerfile`, `docker-compose.yml` |
-| Secretos fuera del código (GitHub Secrets → `.env` en la EC2; rol IAM para AWS) | Pipeline + EC2 | `deploy/deploy.sh` |
-
-### Revisión de hallazgos de seguridad
-
-El Quality Gate bloqueó el pipeline por la nota de seguridad. Se corrigió el hallazgo de severidad alta (acción de terceros sin SHA fijo, reemplazada por un comando `docker login`) y se aceptaron con justificación los de uso de `http://` (EC2 del Learner Lab sin dominio ni certificado TLS).
-
-![Quality Gate fallido por seguridad](docs/img/sonarcloud-gate-fallido.png)
-![Hallazgos detectados](docs/img/sonarcloud-issues.png)
-![Hallazgos revisados y aceptados](docs/img/sonarcloud-issues-aceptados.png)
-![Hallazgo aceptado en un PR posterior](docs/img/sonarcloud-issue-aceptado-pr14.png)
-![Hallazgo aceptado en el PR de CloudWatch](docs/img/sonarcloud-issue-aceptado-pr18.png)
-![Security Hotspots revisados al 100%](docs/img/sonarcloud-hotspots-revisados.png)
-![SonarCloud aprobado](docs/img/sonarcloud-passed.png)
-
-## 4. Detención ante errores críticos (IE6)
-
-Prueba realizada: PR #11 agregó `commons-collections:3.2.1` (vulnerabilidad CRITICAL conocida).
-- Trivy detuvo la etapa 3 → la imagen **no se publicó** y el despliegue **no se ejecutó**.
-- Snyk también marcó el PR como fallido.
-- La protección de `main` **bloqueó el merge**.
-
-![Pipeline detenido en la etapa 3](docs/img/pr-vulnerable-pipeline-detenido.png)
-![Trivy detecta la vulnerabilidad CRITICAL](docs/img/pr-vulnerable-trivy.png)
-![Merge bloqueado por la protección de main](docs/img/pr-vulnerable-merge-bloqueado.png)
-
-**Protección de la rama `main`:**
-
-![Ruleset proteger-main](docs/img/branch-protection-1.png)
-![Checks obligatorios](docs/img/branch-protection-2.png)
-
-## 5. Despliegue orquestado en la nube (IE2)
-
-- **Entorno:** AWS EC2 (AWS Academy Learner Lab) con **Docker Compose**.
-- **Servicios:** `ms-vehiculos` (puerto 80 → 9004) y `mysql` (volumen persistente, solo accesible desde la EC2; MySQL Workbench entra por túnel SSH).
-- **Orquestación:** `depends_on` con `service_healthy` (la app espera a MySQL), healthchecks, `restart: unless-stopped` y límites de CPU/memoria.
-- **Integración con monitoreo:** `docker-compose.aws.yml` envía los logs de cada contenedor a CloudWatch Logs (driver `awslogs`), usando el rol IAM de la EC2 (sin claves en el código).
-- **Trazabilidad:** cada despliegue usa la imagen `ghcr.io/.../devopsev2_new:<sha-del-commit>`.
-
-![Contenedores en la EC2](docs/img/docker-compose-ps.png)
-![API respondiendo](docs/img/api-respuesta.png)
-![Swagger](docs/img/swagger.png)
-
-## 6. Monitoreo y alarmas (IE1)
-
-| Necesidad | Herramienta | Qué muestra |
-|---|---|---|
-| Logs | Driver `awslogs` → CloudWatch Logs | Logs de la app y de MySQL (`/ms-vehiculos/app`, `/ms-vehiculos/mysql`) |
-| Errores y tráfico | Filtros de métricas sobre el access log de Tomcat | Peticiones HTTP, errores 4xx, errores 5xx, líneas ERROR/Exception |
-| Recursos | Métricas de EC2 + CloudWatch Agent | CPU, memoria, disco y swap |
-| Disponibilidad | Healthcheck de Docker + verificación del pipeline | Estado `healthy` y respuesta de `/actuator/health` |
-| Métricas del pipeline | `aws cloudwatch put-metric-data` desde el despliegue | Cobertura, cantidad de pruebas, tiempo de despliegue, lead time |
-
-**Alarmas (aviso por correo con SNS):**
-
-| Alarma | Condición |
+| Archivo / carpeta | Para qué sirve |
 |---|---|
-| `ms-vehiculos-cpu-alta` | CPU de la EC2 > 80% durante 5 minutos |
-| `ms-vehiculos-memoria-alta` | Memoria de la EC2 > 85% |
-| `ms-vehiculos-errores-5xx` | Al menos 1 error 5xx en 1 minuto |
-| `ms-vehiculos-errores-4xx` | Más de 20 errores 4xx en 1 minuto |
+| `src/` | Código del microservicio y pruebas unitarias |
+| `Dockerfile` | Imagen multi-stage: compila y prueba con Maven, ejecuta con JRE liviano |
+| `.dockerignore` | Deja fuera de la imagen lo que no se necesita |
+| `docker-compose.yml` | Orquestación: MySQL + ms-vehiculos con healthchecks y límites |
+| `deploy/deploy.sh` | Script que el pipeline ejecuta en la EC2 para desplegar |
+| `.github/workflows/ci-cd.yml` | Pipeline CI/CD completo |
+| `.github/dependabot.yml` | Actualización automática de dependencias |
+| `.env.example` | Variables necesarias (la clave real nunca se sube) |
 
-Configuración (una vez, en la EC2): `bash monitoring/cloudwatch-setup.sh correo@duocuc.cl`
+## 3. Contenedores (IE1)
 
-![Alarmas en CloudWatch](docs/img/cloudwatch-alarmas.png)
-![Correo de alarma](docs/img/cloudwatch-correo-alarma.png)
-![Logs en CloudWatch](docs/img/cloudwatch-logs.png)
+`Dockerfile` en dos etapas:
 
-## 7. Dashboard (IE3)
+| Etapa | Imagen base | Qué hace |
+|---|---|---|
+| `build` | `maven:3.9-eclipse-temurin-25` | Descarga dependencias (capa en caché), compila y **corre las pruebas dentro del contenedor** (`mvn verify`): si una prueba falla, la imagen no se construye |
+| final | `eclipse-temurin:25-jre-alpine` | Solo el JRE y el `.jar`: imagen más liviana y con menos superficie de ataque |
 
-Dashboard **`ms-vehiculos-devops`** en CloudWatch (`monitoring/cloudwatch-dashboard.json`):
+Buenas prácticas aplicadas: usuario **no root** (`USER 10001`), `HEALTHCHECK` contra
+`/actuator/health`, límite de memoria de la JVM (`MaxRAMPercentage=75`) y revisión del
+Dockerfile con **Hadolint** en el pipeline.
 
-- **Estado de las alarmas.**
-- **Pipeline CI/CD:** **cobertura de pruebas**, pruebas ejecutadas, **tiempo de despliegue**, lead time.
-- **Recursos:** **CPU, memoria** y disco de la EC2.
-- **Tráfico y errores:** peticiones, **errores 4xx y 5xx**, errores en logs.
-- **Logs:** logs con errores y últimos logs del microservicio.
+La imagen se publica en **Docker Hub** (`<usuario>/ms-vehiculos`) con dos etiquetas:
+`latest` y el **SHA corto del commit** (ej. `b5de0fe`).
 
-![Dashboard de CloudWatch](docs/img/cloudwatch-dashboard.png)
+## 4. Pruebas automatizadas (IE2)
 
-## 8. Cómo ejecutar localmente
+- **10 pruebas unitarias** (JUnit 5 + Mockito) sobre `VehiculoService`. Cubren los casos
+  críticos del CRUD: listar, buscar, crear, actualizar y eliminar, y los errores
+  (vehículo inexistente → 404, patente duplicada → 409).
+- **JaCoCo** mide la cobertura (≈ 82 % de líneas); el reporte queda como artefacto
+  `reporte-jacoco` en cada ejecución y SonarCloud lo importa.
+- Las pruebas corren **dos veces**: en la etapa 1 del pipeline y dentro del contenedor al
+  construir la imagen.
+
+## 5. Calidad y seguridad (IE3)
+
+| Herramienta | Qué revisa | Qué pasa si falla |
+|---|---|---|
+| **SonarCloud** | Bugs, vulnerabilidades, code smells, cobertura | `sonar.qualitygate.wait=true`: si el Quality Gate falla, el pipeline **se detiene** |
+| **Snyk** | Dependencias Maven con vulnerabilidades conocidas | `--severity-threshold=high`: con vulnerabilidades altas o críticas **se detiene**. Reporte JSON como artefacto `reporte-snyk` |
+| **Trivy** | Vulnerabilidades de la imagen Docker | `--exit-code 1 --severity CRITICAL`: la imagen **no se publica** |
+| **Hadolint** | Buenas prácticas del Dockerfile | Falla la etapa 4 |
+| **Dependabot** | Revisa semanalmente Maven, Docker y GitHub Actions | Abre Pull Requests con las actualizaciones |
+| **GitHub Secrets** | Tokens, llave SSH y clave de BD | Nunca están escritos en el código |
+
+**Ejemplo real de bloqueo:** en la primera ejecución Snyk encontró 6 vulnerabilidades
+(2 críticas) en Jackson y Spring, y SonarCloud marcó 2 problemas de seguridad en el
+workflow. El pipeline se detuvo; se actualizó Spring Boot a 4.0.10 y springdoc a 3.2.1,
+y se cambió la instalación de Snyk por su binario oficial con HTTPS forzado.
+
+![Pipeline bloqueado: Quality Gate fallido y checks en rojo](docs/img/pipeline-bloqueado-snyk.png)
+![Problemas de seguridad detectados por SonarCloud](docs/img/sonarcloud-issues-seguridad.png)
+
+**Escalabilidad y desempeño:** límites de CPU (0.75) y memoria (512 MB) por contenedor en
+Compose, JVM ajustada al límite de memoria, healthchecks y `restart: unless-stopped`.
+
+## 6. Despliegue automático en la nube (IE4)
+
+En cada push a `main`, la etapa 5:
+
+1. Se conecta por **SSH** a la EC2 (llave guardada en `EC2_SSH_KEY`).
+2. Copia `docker-compose.yml` y `deploy/deploy.sh`.
+3. `deploy.sh` descarga la imagen **del commit exacto**, levanta los servicios con
+   `docker compose up -d` y espera a que el contenedor quede **healthy**.
+4. Verifica `/actuator/health` y deja el resultado en el resumen de la ejecución.
+
+### Secrets necesarios
+
+| Secret | Uso |
+|---|---|
+| `SONAR_TOKEN` | Análisis en SonarCloud |
+| `SNYK_TOKEN` | Análisis con Snyk |
+| `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | Publicar la imagen |
+| `EC2_HOST` | IP pública de la EC2 (cambia al reiniciar el Learner Lab) |
+| `EC2_SSH_KEY` | Llave privada SSH para conectarse a la EC2 |
+| `DB_PASSWORD` | Clave de MySQL |
+
+## 7. Orquestación con Docker Compose (IE5)
+
+- `mysql` y `ms-vehiculos` en la misma red; el microservicio llega a la BD por el nombre `mysql`.
+- `depends_on: condition: service_healthy`: la app no parte hasta que MySQL esté lista.
+- Volumen `mysql_data`: los datos sobreviven a reinicios.
+- MySQL solo escucha en `127.0.0.1` (no expuesta a internet); la app se publica en el puerto 80.
+
+Ejecutar en local:
 
 ```bash
-cp .env.example .env        # y poner una clave
+cp .env.example .env          # y poner una clave
 docker compose up -d --build
-# API:     http://localhost/api/v1/vehiculos
-# Swagger: http://localhost/swagger-ui/index.html
+curl http://localhost/actuator/health
 ```
 
-## 9. Uso de Inteligencia Artificial
+## 8. Trazabilidad: del commit a producción
 
-Se utilizó **Claude (Anthropic)** como herramienta de apoyo, de acuerdo con las orientaciones de https://bibliotecas.duoc.cl/ia, para:
+| Paso | Dónde se ve |
+|---|---|
+| Commit (mensaje con convención `feat:`, `fix:`, `ci:`…) | Historial de GitHub |
+| Ejecución del pipeline para ese commit | Pestaña **Actions** (SHA y resumen) |
+| Análisis de calidad de ese commit | SonarCloud (SHA del análisis) |
+| Imagen construida con ese commit | Docker Hub, etiqueta = SHA corto |
+| Versión que corre en la EC2 | `docker compose ps` muestra `ms-vehiculos:<SHA>` |
 
-- Configurar el pipeline de GitHub Actions (etapas, Quality Gate, Hadolint, Trivy).
-- Preparar la configuración de Docker Compose para AWS y del monitoreo con CloudWatch (agente, filtros de métricas, alarmas y dashboard).
-- Diagnosticar y resolver errores durante el despliegue (conexión SSH, memoria de la EC2, hallazgos de SonarCloud).
-- Organizar las evidencias y la estructura de este README.
+Así, ante un error en producción, se sabe exactamente qué commit está desplegado y qué
+pruebas y análisis pasó.
 
-## 10. Conclusiones y reflexiones individuales
+## 9. Evidencias
 
-### Justificación técnica de las decisiones
+| | |
+|---|---|
+| Pipeline completo | ![](docs/img/pipeline-5-etapas.png) |
+| Pruebas, cobertura e imagen publicada | ![](docs/img/pipeline-resumen.png) |
+| SonarCloud | ![](docs/img/sonarcloud-passed.png) |
+| Snyk | ![](docs/img/snyk-ok.png) |
+| Trivy | ![](docs/img/trivy-ok.png) |
+| Docker Hub | ![](docs/img/dockerhub-imagen.png) |
+| Dependabot | ![](docs/img/dependabot-prs.png) |
+| Despliegue | ![](docs/img/deploy-log.png) |
+| Contenedores en la EC2 | ![](docs/img/docker-compose-ps.png) |
+| API funcionando | ![](docs/img/api-health.png) |
+| Swagger | ![](docs/img/swagger.png) |
 
-**¿Por qué Docker Compose en AWS EC2?**
-Docker Compose nos permite definir, conectar y levantar varios contenedores.
+## 10. Uso de Inteligencia Artificial
 
-**SonarCloud:**
-SonarCloud realiza un análisis estático del código fuente que uno escribe. Detecta errores lógicos y vulnerabilidades de seguridad en el código propio.
+Se utilizó **Claude (Anthropic)** como apoyo para: explicar paso a paso la configuración
+de GitHub Actions, SonarCloud, Snyk, Docker Hub y AWS; proponer borradores de los
+archivos de configuración (Dockerfile, workflow, Compose, script de despliegue), que el
+equipo revisó, probó y ajustó; interpretar los logs de error del pipeline; y apoyar la
+redacción de las secciones técnicas de este README.
+Las conclusiones, justificaciones técnicas y reflexiones fueron escritas por el equipo,
+sin IA, según las indicaciones de la evaluación. Referencia: https://bibliotecas.duoc.cl/ia
 
-**Trivy:**
-Trivy es un escáner de seguridad que detecta vulnerabilidades y malas configuraciones en imágenes de contenedores, sistemas de archivos, repositorios Git y manifiestos de Kubernetes.
+## 11. Conclusiones y reflexiones
 
-**¿Por qué el despliegue ocurre solo al hacer merge a `main`?**
-El despliegue ocurre solo al hacer merge a `main` porque los Pull Requests (PR) sirven para revisar y validar código sin alterar producción, mientras que `main` suele representar el estado estable o listo para liberar.
+> ✍️ **Esta sección la escribe el equipo, sin IA.**
 
-**CloudWatch (dashboard y alarmas):**
-Configuramos las alarmas de CloudWatch para poder monitorear la infraestructura en tiempo real y así detectar fallos y optimizar el rendimiento 
+### Justificación técnica (del equipo)
+_(Escribir: por qué eligieron Docker Compose en EC2, SonarCloud, Snyk y Trivy, y cómo
+eso asegura la calidad y la trazabilidad.)_
 
+### Conclusión del equipo
+_(Escribir)_
 
-Lo que más nos costó fue hacer que GitHub Actions realizara correctamente los Pull Requests a causa de un error mínimo en los secretos, entre otras cosas.
-### Reflexión de _Nombre 2_
+### Reflexión de Diego Hernández
+_(Escribir: qué aprendiste y cuál fue tu aporte)_
 
+### Reflexión de Jorge Abarca
+_(Escribir: qué aprendió y cuál fue su aporte)_
