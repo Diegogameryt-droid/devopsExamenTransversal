@@ -1,0 +1,357 @@
+# ============================================================
+# Pipeline CI/CD de ms-vehiculos (GitHub Actions) - EFT DOY0101
+#  0 Politicas de cumplimiento (auditar.py + Gitleaks)
+#  1 Build y pruebas unitarias (JUnit + JaCoCo)
+#  2 SonarCloud (Quality Gate)      3 Snyk (dependencias)
+#  4 Imagen Docker: Hadolint, Trivy, Docker Hub (tag = SHA)
+#  5 Staging en Kubernetes + pruebas de aceptacion
+#  6 Produccion en Kubernetes (requiere aprobacion manual)
+#  7 Metricas del pipeline -> CloudWatch
+# Si una etapa falla, las siguientes NO se ejecutan.
+# ============================================================
+name: CI-CD ms-vehiculos
+
+on:
+  push:
+    branches: [main]             # cada push a main corre el pipeline completo
+  pull_request:
+    branches: [main]             # los PR (por ejemplo de Dependabot) se validan antes de entrar
+  workflow_dispatch:             # tambien se puede correr a mano
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------
+  # 0. Politicas de cumplimiento (policy as code).
+  #    Audita Dockerfile, manifiestos de Kubernetes y el repo,
+  #    y busca secretos filtrados con Gitleaks.
+  #    Si algo no cumple, el pipeline se DETIENE aqui.
+  # ---------------------------------------------------------
+  politicas:
+    name: 0. Politicas de cumplimiento
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Auditar politicas (Dockerfile, Kubernetes, repositorio)
+        run: |
+          set -o pipefail
+          pip install -q --only-binary :all: pyyaml==6.0.3
+          python3 politicas/auditar.py | tee politicas.txt
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat politicas.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Buscar secretos filtrados en el historial (Gitleaks)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
+            detect --source /repo --no-banner --redact -v
+
+
+  # ---------------------------------------------------------
+  # 1. Compila y corre las pruebas unitarias (JUnit 5 + Mockito)
+  #    JaCoCo mide la cobertura de codigo.
+  # ---------------------------------------------------------
+  build-test:
+    name: 1. Build y pruebas
+    needs: politicas
+    runs-on: ubuntu-latest
+    outputs:
+      cobertura: ${{ steps.resumen.outputs.cobertura }}
+    steps:
+      - name: Descargar el codigo
+        uses: actions/checkout@v4
+
+      - name: Instalar Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Compilar y ejecutar pruebas
+        run: |
+          chmod +x mvnw
+          ./mvnw -B verify
+
+      - name: Resumen de pruebas y cobertura
+        id: resumen
+        if: always()
+        run: |
+          COV=$(awk -F, 'NR>1 {m+=$8; c+=$9} END {t=m+c; if (t>0) printf "%.1f", 100*c/t; else print "0"}' target/site/jacoco/jacoco.csv 2>/dev/null || echo "0")
+          TESTS=$(grep -ho 'tests="[0-9]*"' target/surefire-reports/*.xml 2>/dev/null | grep -o '[0-9]*' | paste -sd+ | bc || echo "0")
+          echo "### Pruebas: $TESTS | Cobertura de lineas: $COV %" >> "$GITHUB_STEP_SUMMARY"
+          echo "cobertura=$COV" >> "$GITHUB_OUTPUT"
+
+      - name: Guardar reporte de cobertura (JaCoCo)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-jacoco
+          path: target/site/jacoco/
+
+  # ---------------------------------------------------------
+  # 2. Analisis de calidad con SonarCloud
+  #    qualitygate.wait=true: si el Quality Gate falla, el pipeline se detiene.
+  # ---------------------------------------------------------
+  sonarcloud:
+    name: 2. SonarCloud (Quality Gate)
+    needs: build-test
+    if: github.actor != 'dependabot[bot]'   # los PR de Dependabot no tienen acceso a secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0               # Sonar necesita el historial completo
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Analizar con SonarCloud
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          chmod +x mvnw
+          ./mvnw -B verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+            -Dsonar.qualitygate.wait=true
+
+  # ---------------------------------------------------------
+  # 3. Analisis de dependencias con Snyk
+  #    --severity-threshold=high: si hay vulnerabilidades altas o
+  #    criticas, Snyk termina con error y el pipeline se detiene.
+  # ---------------------------------------------------------
+  snyk:
+    name: 3. Snyk (dependencias)
+    needs: build-test
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      # Se descarga el ejecutable oficial de Snyk (no se usa npm install,
+      # asi no se ejecutan scripts de instalacion de terceros).
+      # --proto =https: curl solo acepta HTTPS, incluso si hay redirecciones
+      - name: Instalar Snyk CLI
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://static.snyk.io/cli/latest/snyk-linux -o snyk
+          chmod +x snyk
+
+      - name: Resolver dependencias
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -q dependency:resolve
+
+      - name: Escanear dependencias
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: ./snyk test --file=pom.xml --severity-threshold=high --json-file-output=snyk-report.json
+
+      - name: Guardar reporte de Snyk
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-snyk
+          path: snyk-report.json
+
+  # ---------------------------------------------------------
+  # 4. Imagen Docker: revisa el Dockerfile, construye la imagen,
+  #    la escanea con Trivy y la publica en Docker Hub.
+  #    Solo se ejecuta si las etapas 1, 2 y 3 pasaron.
+  #    Trivy: si la imagen tiene vulnerabilidades CRITICAS, se detiene.
+  # ---------------------------------------------------------
+  docker:
+    name: 4. Imagen Docker (Docker Hub)
+    needs: [build-test, sonarcloud, snyk]
+    runs-on: ubuntu-latest
+    env:
+      # Trazabilidad: la imagen lleva el SHA corto del commit como version
+      IMAGE: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/ms-vehiculos
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Revisar buenas practicas del Dockerfile (Hadolint)
+        run: docker run --rm -i hadolint/hadolint < Dockerfile
+
+      - name: Construir imagen (las pruebas corren dentro del contenedor)
+        run: |
+          TAG="${GITHUB_SHA::7}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          docker build -t "$IMAGE:$TAG" -t "$IMAGE:latest" .
+
+      - name: Escanear imagen con Trivy (falla si hay CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:latest image \
+            --exit-code 1 --severity CRITICAL --ignore-unfixed --no-progress \
+            "$IMAGE:$TAG"
+
+      - name: Iniciar sesion en Docker Hub
+        if: github.event_name == 'push'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Publicar imagen en Docker Hub
+        if: github.event_name == 'push'
+        run: |
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:latest"
+          echo "### Imagen publicada: ms-vehiculos:$TAG (commit $GITHUB_SHA)" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------
+  # 5. STAGING + pruebas de aceptacion.
+  #    Despliega la imagen del commit en el namespace
+  #    ms-vehiculos-staging y prueba la API real (crear, buscar,
+  #    actualizar, eliminar, errores 404/409/400).
+  #    Si una prueba falla, NO se despliega en produccion.
+  # ---------------------------------------------------------
+  staging:
+    name: 5. Staging + pruebas de aceptacion
+    needs: docker
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ubuntu
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar llave SSH
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$EC2_SSH_KEY" > ~/.ssh/ec2.pem
+          chmod 600 ~/.ssh/ec2.pem
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      - name: Copiar manifiestos y scripts a la EC2
+        run: |
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" "mkdir -p ~/ms-vehiculos/k8s"
+          scp -i ~/.ssh/ec2.pem k8s/*.yaml "$EC2_USER@$EC2_HOST:~/ms-vehiculos/k8s/"
+          scp -i ~/.ssh/ec2.pem deploy/deploy-k8s.sh deploy/pruebas-aceptacion.sh "$EC2_USER@$EC2_HOST:~/ms-vehiculos/"
+
+      - name: Desplegar en staging
+        run: |
+          IMAGE="docker.io/$DOCKERHUB_USERNAME/ms-vehiculos:${GITHUB_SHA::7}"
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" \
+            "ENTORNO=staging IMAGE='$IMAGE' DB_PASSWORD='$DB_PASSWORD' bash ~/ms-vehiculos/deploy-k8s.sh"
+
+      - name: Pruebas de aceptacion sobre staging
+        run: |
+          set -o pipefail
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" "bash ~/ms-vehiculos/pruebas-aceptacion.sh" | tee aceptacion.txt
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat aceptacion.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------
+  # 6. Despliegue en PRODUCCION (Kubernetes, k3s en AWS EC2).
+  #    Requiere APROBACION MANUAL: el environment "produccion"
+  #    tiene revisores obligatorios en GitHub.
+  #    Despliega la imagen del commit exacto con RollingUpdate;
+  #    si no queda sana hace rollback automatico.
+  # ---------------------------------------------------------
+  deploy:
+    name: 6. Produccion (requiere aprobacion)
+    needs: staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: produccion
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ubuntu
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar llave SSH
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$EC2_SSH_KEY" > ~/.ssh/ec2.pem
+          chmod 600 ~/.ssh/ec2.pem
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      - name: Copiar manifiestos de Kubernetes a la EC2
+        run: |
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" "mkdir -p ~/ms-vehiculos/k8s"
+          scp -i ~/.ssh/ec2.pem k8s/*.yaml "$EC2_USER@$EC2_HOST:~/ms-vehiculos/k8s/"
+          scp -i ~/.ssh/ec2.pem deploy/deploy-k8s.sh "$EC2_USER@$EC2_HOST:~/ms-vehiculos/"
+
+      - name: Desplegar en produccion (kubectl apply + rollout)
+        run: |
+          IMAGE="docker.io/$DOCKERHUB_USERNAME/ms-vehiculos:${GITHUB_SHA::7}"
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" \
+            "ENTORNO=produccion IMAGE='$IMAGE' DB_PASSWORD='$DB_PASSWORD' bash ~/ms-vehiculos/deploy-k8s.sh"
+          echo "### Desplegado en produccion (k3s): ms-vehiculos:${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------
+  # 7. Metricas del pipeline -> CloudWatch (dashboard).
+  #    Corre SIEMPRE al final (aunque una etapa falle) para
+  #    registrar exitos, fallos, duracion, lead time y cobertura.
+  # ---------------------------------------------------------
+  metricas:
+    name: 7. Metricas del pipeline (CloudWatch)
+    needs: [politicas, build-test, sonarcloud, snyk, docker, staging, deploy]
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ubuntu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Calcular resultado, duracion, lead time y cobertura
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTADOS: >-
+            ${{ needs.politicas.result }} ${{ needs.build-test.result }}
+            ${{ needs.sonarcloud.result }} ${{ needs.snyk.result }}
+            ${{ needs.docker.result }} ${{ needs.staging.result }} ${{ needs.deploy.result }}
+          COMMIT_TS: ${{ github.event.head_commit.timestamp }}
+          DEPLOY: ${{ needs.deploy.result }}
+          COB: ${{ needs.build-test.outputs.cobertura }}
+        run: |
+          EXITO=1
+          for r in $RESULTADOS; do [ "$r" = "success" ] || EXITO=0; done
+          INICIO=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
+          AHORA=$(date +%s)
+          DURACION=$(( AHORA - $(date -d "$INICIO" +%s) ))
+          LEAD_TIME=""
+          if [ "$DEPLOY" = "success" ]; then LEAD_TIME=$(( AHORA - $(date -d "$COMMIT_TS" +%s) )); fi
+          echo "EXITO=$EXITO" >> "$GITHUB_ENV"
+          echo "DURACION=$DURACION" >> "$GITHUB_ENV"
+          echo "LEAD_TIME=$LEAD_TIME" >> "$GITHUB_ENV"
+          echo "COBERTURA=${COB:-}" >> "$GITHUB_ENV"
+          echo "### Resultado: $RESULTADOS · Duracion: ${DURACION}s · Lead time: ${LEAD_TIME:-n/a}s · Cobertura: ${COB:-n/a}%" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enviar metricas a CloudWatch (desde la EC2, con su rol IAM)
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$EC2_SSH_KEY" > ~/.ssh/ec2.pem
+          chmod 600 ~/.ssh/ec2.pem
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+          scp -i ~/.ssh/ec2.pem monitoreo/metricas-pipeline.sh "$EC2_USER@$EC2_HOST:~/ms-vehiculos/"
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" \
+            "EXITO='$EXITO' DURACION='$DURACION' LEAD_TIME='$LEAD_TIME' COBERTURA='$COBERTURA' bash ~/ms-vehiculos/metricas-pipeline.sh"
