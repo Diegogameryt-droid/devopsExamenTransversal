@@ -1,7 +1,12 @@
 # ============================================================
-# Pipeline CI/CD de ms-vehiculos (GitHub Actions)
-# EV2: imagen Docker (IE1), pruebas (IE2), calidad y seguridad (IE3),
-#      despliegue automatico en AWS EC2 con Docker Compose (IE4, IE5)
+# Pipeline CI/CD de ms-vehiculos (GitHub Actions) - EFT DOY0101
+#  0 Politicas de cumplimiento (auditar.py + Gitleaks)
+#  1 Build y pruebas unitarias (JUnit + JaCoCo)
+#  2 SonarCloud (Quality Gate)      3 Snyk (dependencias)
+#  4 Imagen Docker: Hadolint, Trivy, Docker Hub (tag = SHA)
+#  5 Staging en Kubernetes + pruebas de aceptacion
+#  6 Produccion en Kubernetes (requiere aprobacion manual)
+#  7 Metricas del pipeline -> CloudWatch
 # Si una etapa falla, las siguientes NO se ejecutan.
 # ============================================================
 name: CI-CD ms-vehiculos
@@ -54,6 +59,8 @@ jobs:
     name: 1. Build y pruebas
     needs: politicas
     runs-on: ubuntu-latest
+    outputs:
+      cobertura: ${{ steps.resumen.outputs.cobertura }}
     steps:
       - name: Descargar el codigo
         uses: actions/checkout@v4
@@ -71,11 +78,13 @@ jobs:
           ./mvnw -B verify
 
       - name: Resumen de pruebas y cobertura
+        id: resumen
         if: always()
         run: |
           COV=$(awk -F, 'NR>1 {m+=$8; c+=$9} END {t=m+c; if (t>0) printf "%.1f", 100*c/t; else print "0"}' target/site/jacoco/jacoco.csv 2>/dev/null || echo "0")
           TESTS=$(grep -ho 'tests="[0-9]*"' target/surefire-reports/*.xml 2>/dev/null | grep -o '[0-9]*' | paste -sd+ | bc || echo "0")
           echo "### Pruebas: $TESTS | Cobertura de lineas: $COV %" >> "$GITHUB_STEP_SUMMARY"
+          echo "cobertura=$COV" >> "$GITHUB_OUTPUT"
 
       - name: Guardar reporte de cobertura (JaCoCo)
         if: always()
@@ -203,16 +212,67 @@ jobs:
           echo "### Imagen publicada: ms-vehiculos:$TAG (commit $GITHUB_SHA)" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------
-  # 5. Despliegue automatico en Kubernetes (k3s en AWS EC2).
-  #    Solo en push a main y solo si la imagen se publico.
-  #    Despliega la imagen del commit exacto (trazabilidad) con
-  #    RollingUpdate; si no queda sana hace rollback automatico.
+  # 5. STAGING + pruebas de aceptacion.
+  #    Despliega la imagen del commit en el namespace
+  #    ms-vehiculos-staging y prueba la API real (crear, buscar,
+  #    actualizar, eliminar, errores 404/409/400).
+  #    Si una prueba falla, NO se despliega en produccion.
   # ---------------------------------------------------------
-  deploy:
-    name: 5. Despliegue en Kubernetes (k3s en EC2)
+  staging:
+    name: 5. Staging + pruebas de aceptacion
     needs: docker
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ubuntu
+      DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar llave SSH
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$EC2_SSH_KEY" > ~/.ssh/ec2.pem
+          chmod 600 ~/.ssh/ec2.pem
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      - name: Copiar manifiestos y scripts a la EC2
+        run: |
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" "mkdir -p ~/ms-vehiculos/k8s"
+          scp -i ~/.ssh/ec2.pem k8s/*.yaml "$EC2_USER@$EC2_HOST:~/ms-vehiculos/k8s/"
+          scp -i ~/.ssh/ec2.pem deploy/deploy-k8s.sh deploy/pruebas-aceptacion.sh "$EC2_USER@$EC2_HOST:~/ms-vehiculos/"
+
+      - name: Desplegar en staging
+        run: |
+          IMAGE="docker.io/$DOCKERHUB_USERNAME/ms-vehiculos:${GITHUB_SHA::7}"
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" \
+            "ENTORNO=staging IMAGE='$IMAGE' DB_PASSWORD='$DB_PASSWORD' bash ~/ms-vehiculos/deploy-k8s.sh"
+
+      - name: Pruebas de aceptacion sobre staging
+        run: |
+          set -o pipefail
+          ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" "bash ~/ms-vehiculos/pruebas-aceptacion.sh" | tee aceptacion.txt
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat aceptacion.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------
+  # 6. Despliegue en PRODUCCION (Kubernetes, k3s en AWS EC2).
+  #    Requiere APROBACION MANUAL: el environment "produccion"
+  #    tiene revisores obligatorios en GitHub.
+  #    Despliega la imagen del commit exacto con RollingUpdate;
+  #    si no queda sana hace rollback automatico.
+  # ---------------------------------------------------------
+  deploy:
+    name: 6. Produccion (requiere aprobacion)
+    needs: staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: produccion
     env:
       EC2_HOST: ${{ secrets.EC2_HOST }}
       EC2_USER: ubuntu
@@ -236,21 +296,21 @@ jobs:
           scp -i ~/.ssh/ec2.pem k8s/*.yaml "$EC2_USER@$EC2_HOST:~/ms-vehiculos/k8s/"
           scp -i ~/.ssh/ec2.pem deploy/deploy-k8s.sh "$EC2_USER@$EC2_HOST:~/ms-vehiculos/"
 
-      - name: Desplegar en Kubernetes (kubectl apply + rollout)
+      - name: Desplegar en produccion (kubectl apply + rollout)
         run: |
           IMAGE="docker.io/$DOCKERHUB_USERNAME/ms-vehiculos:${GITHUB_SHA::7}"
           ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" \
-            "IMAGE='$IMAGE' DB_PASSWORD='$DB_PASSWORD' bash ~/ms-vehiculos/deploy-k8s.sh"
-          echo "### Desplegado en Kubernetes (k3s): ms-vehiculos:${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"
+            "ENTORNO=produccion IMAGE='$IMAGE' DB_PASSWORD='$DB_PASSWORD' bash ~/ms-vehiculos/deploy-k8s.sh"
+          echo "### Desplegado en produccion (k3s): ms-vehiculos:${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------
-  # 6. Metricas del pipeline -> CloudWatch (dashboard).
+  # 7. Metricas del pipeline -> CloudWatch (dashboard).
   #    Corre SIEMPRE al final (aunque una etapa falle) para
-  #    registrar exitos, fallos, duracion y lead time.
+  #    registrar exitos, fallos, duracion, lead time y cobertura.
   # ---------------------------------------------------------
   metricas:
-    name: 6. Metricas del pipeline (CloudWatch)
-    needs: [build-test, sonarcloud, snyk, docker, deploy]
+    name: 7. Metricas del pipeline (CloudWatch)
+    needs: [politicas, build-test, sonarcloud, snyk, docker, staging, deploy]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -260,14 +320,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Calcular resultado, duracion y lead time
+      - name: Calcular resultado, duracion, lead time y cobertura
         env:
           GH_TOKEN: ${{ github.token }}
           RESULTADOS: >-
-            ${{ needs.build-test.result }} ${{ needs.sonarcloud.result }}
-            ${{ needs.snyk.result }} ${{ needs.docker.result }} ${{ needs.deploy.result }}
+            ${{ needs.politicas.result }} ${{ needs.build-test.result }}
+            ${{ needs.sonarcloud.result }} ${{ needs.snyk.result }}
+            ${{ needs.docker.result }} ${{ needs.staging.result }} ${{ needs.deploy.result }}
           COMMIT_TS: ${{ github.event.head_commit.timestamp }}
           DEPLOY: ${{ needs.deploy.result }}
+          COB: ${{ needs.build-test.outputs.cobertura }}
         run: |
           EXITO=1
           for r in $RESULTADOS; do [ "$r" = "success" ] || EXITO=0; done
@@ -279,7 +341,8 @@ jobs:
           echo "EXITO=$EXITO" >> "$GITHUB_ENV"
           echo "DURACION=$DURACION" >> "$GITHUB_ENV"
           echo "LEAD_TIME=$LEAD_TIME" >> "$GITHUB_ENV"
-          echo "### Resultado: $RESULTADOS · Duracion: ${DURACION}s · Lead time: ${LEAD_TIME:-n/a}s" >> "$GITHUB_STEP_SUMMARY"
+          echo "COBERTURA=${COB:-}" >> "$GITHUB_ENV"
+          echo "### Resultado: $RESULTADOS · Duracion: ${DURACION}s · Lead time: ${LEAD_TIME:-n/a}s · Cobertura: ${COB:-n/a}%" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Enviar metricas a CloudWatch (desde la EC2, con su rol IAM)
         env:
@@ -291,4 +354,4 @@ jobs:
           ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
           scp -i ~/.ssh/ec2.pem monitoreo/metricas-pipeline.sh "$EC2_USER@$EC2_HOST:~/ms-vehiculos/"
           ssh -i ~/.ssh/ec2.pem "$EC2_USER@$EC2_HOST" \
-            "EXITO='$EXITO' DURACION='$DURACION' LEAD_TIME='$LEAD_TIME' bash ~/ms-vehiculos/metricas-pipeline.sh"
+            "EXITO='$EXITO' DURACION='$DURACION' LEAD_TIME='$LEAD_TIME' COBERTURA='$COBERTURA' bash ~/ms-vehiculos/metricas-pipeline.sh"
