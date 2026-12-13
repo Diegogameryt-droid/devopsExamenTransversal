@@ -101,8 +101,10 @@ def sumar(texto, metrica, *filtros):
 
 
 todos = json.loads(sh("kubectl", "-n", NS_K8S, "get", "pods", "-o", "json") or "{}").get("items", [])
+# Istio reciente usa "sidecars nativos": el proxy va en initContainers
 en_malla = [p["metadata"] for p in todos
-            if any(c["name"] == "istio-proxy" for c in p["spec"]["containers"])]
+            if any(c["name"] == "istio-proxy"
+                   for c in p["spec"].get("containers", []) + p["spec"].get("initContainers", []))]
 istio = {}
 if en_malla:
     datos.append(dato("PodsEnMalla", len(en_malla)))

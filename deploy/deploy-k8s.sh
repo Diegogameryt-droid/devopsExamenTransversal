@@ -41,7 +41,7 @@ kubectl -n "$NS" create secret generic mysql-secret \
 ajustar k8s/mysql.yaml | kubectl apply -f -
 # Primera vez con Istio: reiniciar MySQL para que reciba su sidecar
 if [ "$ISTIO" = "si" ] && ! kubectl -n "$NS" get pods -l app=mysql \
-     -o jsonpath='{.items[*].spec.containers[*].name}' | grep -q istio-proxy; then
+     -o jsonpath='{.items[*].spec.containers[*].name} {.items[*].spec.initContainers[*].name}' | grep -q istio-proxy; then
   kubectl -n "$NS" rollout restart deploy/mysql
 fi
 kubectl -n "$NS" rollout status deploy/mysql --timeout=300s
