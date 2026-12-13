@@ -1,0 +1,29 @@
+# =========================================================
+#  Istio (service mesh) - se aplica solo si Istio esta instalado
+#  - mTLS ESTRICTO para MySQL: la base de datos solo acepta
+#    conexiones cifradas y autenticadas de pods de la malla
+#    (el microservicio). Nadie mas dentro del cluster puede entrar.
+#  - El resto del namespace queda en PERMISSIVE: entre pods de la
+#    malla el trafico va cifrado (mTLS automatico) y el Ingress
+#    (Traefik, fuera de la malla) puede seguir llegando a la app.
+# =========================================================
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: por-defecto
+  namespace: ms-vehiculos
+spec:
+  mtls:
+    mode: PERMISSIVE
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: mysql-solo-mtls
+  namespace: ms-vehiculos
+spec:
+  selector:
+    matchLabels:
+      app: mysql
+  mtls:
+    mode: STRICT

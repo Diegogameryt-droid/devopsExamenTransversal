@@ -24,12 +24,26 @@ echo "==> [$ENTORNO] Desplegando ${IMAGE} en el namespace $NS"
 
 # 1. Namespace y Secret (la clave nunca queda escrita en un archivo del repo)
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+# Istio (si esta instalado): produccion entra a la malla de servicios.
+# Cada pod recibe un proxy Envoy (sidecar) con mTLS y metricas.
+ISTIO=no
+if [ "$ENTORNO" = "produccion" ] && kubectl get crd peerauthentications.security.istio.io >/dev/null 2>&1; then
+  ISTIO=si
+  kubectl label namespace "$NS" istio-injection=enabled --overwrite
+  kubectl apply -f k8s/istio.yaml
+  echo "==> Istio: namespace $NS dentro de la malla (sidecar + mTLS)"
+fi
 kubectl -n "$NS" create secret generic mysql-secret \
   --from-literal=DB_PASSWORD="${DB_PASSWORD}" \
   --dry-run=client -o yaml | kubectl apply -f -
 
 # 2. Base de datos primero, y esperar a que este lista
 ajustar k8s/mysql.yaml | kubectl apply -f -
+# Primera vez con Istio: reiniciar MySQL para que reciba su sidecar
+if [ "$ISTIO" = "si" ] && ! kubectl -n "$NS" get pods -l app=mysql \
+     -o jsonpath='{.items[*].spec.containers[*].name}' | grep -q istio-proxy; then
+  kubectl -n "$NS" rollout restart deploy/mysql
+fi
 kubectl -n "$NS" rollout status deploy/mysql --timeout=300s
 
 # 3. Microservicio con la imagen exacta de este commit
@@ -61,6 +75,12 @@ for i in $(seq 1 12); do
   if [ "$i" = 12 ]; then echo "ERROR: /actuator/health no responde"; exit 1; fi
 done
 
+# 6. Staging ya cumplio su funcion (las pruebas pasaron): se apaga para
+#    liberar memoria en la EC2. El proximo pipeline lo vuelve a levantar.
+if [ "$ENTORNO" = "produccion" ]; then
+  kubectl -n ms-vehiculos-staging scale deploy --all --replicas=0 2>/dev/null || true
+fi
+
 FIN=$(date +%s)
-echo "==> [$ENTORNO] Despliegue completado en $((FIN - INICIO)) segundos"
+echo "==> [$ENTORNO] Despliegue completado en $((FIN - INICIO)) segundos (Istio: $ISTIO)"
 kubectl -n "$NS" get pods,svc -o wide

@@ -20,6 +20,10 @@ spec:
     metadata:
       labels:
         app: ms-vehiculos
+      annotations:
+        # Istio: la app parte solo cuando su proxy (sidecar) ya esta listo,
+        # asi la primera conexion a MySQL no falla
+        proxy.istio.io/config: '{"holdApplicationUntilProxyStarts": true}'
     spec:
       containers:
         - name: ms-vehiculos
@@ -80,5 +84,6 @@ spec:
   selector:
     app: ms-vehiculos
   ports:
-    - port: 80
+    - name: http                    # Istio reconoce el trafico como HTTP (metricas por codigo)
+      port: 80
       targetPort: 9004
