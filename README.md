@@ -313,11 +313,10 @@ Las conclusiones, justificaciones técnicas y reflexiones fueron escritas por el
 según las indicaciones de la evaluación. Referencia: https://bibliotecas.duoc.cl/ia
 
 ## 13. Conclusiones y reflexiones
-En esta evaluación, tras haber realizado el repositorio completo, nos dimos cuenta de que es complejo hacer que funcione correctamente con la menor cantidad de errores, las alarmas  también son bastante útiles, ya que envía la alerta inmediatamente al correo, a mí (Diego), me costó entender cómo leer los Dashboards de CloudWatch, pero, terminé resolviéndolas.
-
-### Justificación técnica (del equipo)
+En esta evaluación, tras haber realizado el repositorio completo, nos dimos cuenta de que es complejo hacer que funcione correctamente con la menor cantidad de errores, las alarmas  también son bastante útiles, ya que envía la alerta inmediatamente al correo, también nos costó entender cómo leer los Dashboards de CloudWatch, pero, con los recursos del curso, internet y la misma IA, logramos entenderlo con mayor profundidad y pudimos resolverlo.
 
 ### Reflexión de Diego Hernández
 Fui capaz de arreglar errores de las instancias, del servidor, alarmas, y Dashboards, al igual que de los problemas de escritura, como de los secretos que en más de una ocasión el error estaba ahí mismo y no lo podía ver, haciendo que me quedara estancado en lo mismo por horas. Y mi conclusión es que me falta aprender más sobre cómo leer gráficos y seguir instrucciones.
 
 ### Reflexión de Jorge Abarca
+Si bien el curso fue más práctico que teorico, ya que fué un curso más centrado en seguir un paso a paso, logré conocer y comprender en ambitos generales herramientas y/o sistemas que antes no conocia, creo que tal vez no terminé el curso con un dominio total del contenido pero si con las bases o incluso algo mas que las bases para poder trabajar en conjunto con la misma IA (paso a paso) y recursos de internet, buscando y/o pidiendo exactamente lo que necesito sin la necesidad de conocer los comandos de memoria.
